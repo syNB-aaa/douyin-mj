@@ -1,0 +1,20 @@
+name: build
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile dylib
+        run: >
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc
+          -miphoneos-version-min=13.0
+          -framework UIKit -framework Foundation -framework AVFoundation
+          -framework CoreImage -framework CoreVideo -framework CoreMedia
+          -framework QuartzCore
+          -install_name @executable_path/Frameworks/mj.dylib
+          -o mj.dylib mj.m
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mj-dylib
+          path: mj.dylib
