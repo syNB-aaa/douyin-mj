@@ -64,7 +64,8 @@ static MJOverlay *gCurrent;
   self.view.layer.contentsGravity = kCAGravityResizeAspectFill;
   [win addSubview:self.view];
 
-  self.ctx = [CIContext contextWithOptions:nil];
+  // 关闭色彩管理，让遮罩的灰度值原样当作透明度，边缘更准
+  self.ctx = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace: [NSNull null]}];
   self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
   [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 
@@ -158,7 +159,7 @@ static void hookSetter(Class c, SEL sel, BOOL attr) {
 }
 
 __attribute__((constructor))
-static void init(void) {
+static void mj_init(void) {
   hookSetter(UITextView.class,  @selector(setText:), NO);
   hookSetter(UITextView.class,  @selector(setAttributedText:), YES);
   hookSetter(UITextField.class, @selector(setText:), NO);
