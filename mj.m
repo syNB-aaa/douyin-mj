@@ -369,28 +369,59 @@ static void jumpToAuthor(void) {
 }
 @end
 
-#pragma mark - 设置页里的 MJ 卡片（一行 cell）
+#pragma mark - 设置页顶部的 MJ 卡片（挂在列表的 tableHeaderView 上，完全不碰抖音自己的数据）
 
-@interface MJSettingCell : UITableViewCell
+static NSString *const kMJSettingsDisabledKey = @"mj_settings_disabled";
+static NSString *const kMJGuardKey = @"mj_settings_guard_ts";
+static const CGFloat kRowH = 53.0;
+static const CGFloat kTopGap = 12.0;
+
+static void openMJPage(UIResponder *from) {
+  UIResponder *r = from;
+  while (r && ![r isKindOfClass:UIViewController.class]) r = r.nextResponder;
+  UIViewController *vc = (UIViewController *)r;
+  if (!vc) return;
+  MJPageVC *p = [MJPageVC new];
+  p.overrideUserInterfaceStyle = vc.traitCollection.userInterfaceStyle;
+  if (vc.navigationController) {
+    [vc.navigationController pushViewController:p animated:YES];
+  } else {
+    p.modalPresentationStyle = UIModalPresentationFullScreen;
+    [vc presentViewController:p animated:YES completion:nil];
+  }
+}
+
+@interface MJHeaderView : UIView
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIImageView *icon;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIImageView *chev;
+@property (nonatomic, strong) UIView *wrapped;   // 原来的 tableHeaderView（如果别的插件已经放了一个）
 @end
 
-@implementation MJSettingCell
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
-  self = [super initWithStyle:style reuseIdentifier:rid];
+@implementation MJHeaderView
+- (instancetype)initWithWidth:(CGFloat)w wrapped:(UIView *)wrapped {
+  CGFloat wh = 0;
+  if (wrapped) {
+    wh = wrapped.frame.size.height;
+    if (wh < 1) wh = [wrapped systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+  }
+  self = [super initWithFrame:CGRectMake(0, 0, w, kTopGap + kRowH + (wrapped ? wh : 4))];
   if (!self) return nil;
   self.backgroundColor = UIColor.clearColor;
-  self.contentView.backgroundColor = UIColor.clearColor;
-  self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+  if (wrapped) {
+    _wrapped = wrapped;
+    wrapped.frame = CGRectMake(0, kTopGap + kRowH, w, wh);
+    wrapped.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self addSubview:wrapped];
+  }
 
   _card = [UIView new];
   _card.backgroundColor = cardBG();
   _card.layer.cornerRadius = 12;
   _card.layer.masksToBounds = YES;
-  [self.contentView addSubview:_card];
+  [self addSubview:_card];
 
   UIImage *img = [UIImage systemImageNamed:@"sparkles"];
   if (!img) img = [UIImage systemImageNamed:@"star"];
@@ -411,324 +442,84 @@ static void jumpToAuthor(void) {
   _chev.tintColor = [UIColor colorWithWhite:0.55 alpha:1];
   _chev.contentMode = UIViewContentModeScaleAspectFit;
   [_card addSubview:_chev];
+
+  [_card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
   return self;
 }
 
 - (void)layoutSubviews {
   [super layoutSubviews];
-  CGFloat W = self.contentView.bounds.size.width, H = self.contentView.bounds.size.height;
-  CGFloat inset = self.frame.origin.x > 8 ? 0 : 16;   // 表格自己已经留边就不再留
-  _card.frame = CGRectMake(inset, 0, W - 2 * inset, H);
+  CGFloat W = self.bounds.size.width;
+  _card.frame = CGRectMake(16, kTopGap, W - 32, kRowH);
   CGFloat cw = _card.bounds.size.width;
-  _icon.frame = CGRectMake(17, (H - 20) / 2, 20, 20);
-  _titleLabel.frame = CGRectMake(48, 0, cw - 48 - 40, H);
-  _chev.frame = CGRectMake(cw - 16 - 8, (H - 14) / 2, 8, 14);
+  _icon.frame = CGRectMake(17, (kRowH - 20) / 2, 20, 20);
+  _titleLabel.frame = CGRectMake(48, 0, cw - 48 - 40, kRowH);
+  _chev.frame = CGRectMake(cw - 16 - 8, (kRowH - 14) / 2, 8, 14);
+  if (_wrapped) {
+    CGRect f = _wrapped.frame;
+    f.origin.y = kTopGap + kRowH;
+    f.size.width = W;
+    _wrapped.frame = f;
+  }
 }
+
+- (void)tapped { openMJPage(self); }
 @end
 
-#pragma mark - 往设置列表里"插入一个分组"的代理（不改抖音自己的数据，所以不会被插件收纳）
-
-static const CGFloat kRowH = 53.0;
-static const CGFloat kGap = 12.0;
-
-static NSIndexPath *origPath(NSIndexPath *ip, NSInteger S) {
-  return ip.section > S ? [NSIndexPath indexPathForRow:ip.row inSection:ip.section - 1] : ip;
-}
-static NSInteger origSec(NSInteger s, NSInteger S) { return s > S ? s - 1 : s; }
-
-static void setZeroReturn(NSInvocation *inv) {
-  NSUInteger len = inv.methodSignature.methodReturnLength;
-  if (!len) return;
-  void *buf = calloc(1, len);
-  [inv setReturnValue:buf];
-  free(buf);
-}
-
-static NSSet<NSString *> *specialNames(void) {
-  static NSSet *s;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    s = [NSSet setWithArray:@[
-      @"numberOfSectionsInTableView:",
-      @"tableView:numberOfRowsInSection:",
-      @"tableView:cellForRowAtIndexPath:",
-      @"tableView:heightForRowAtIndexPath:",
-      @"tableView:estimatedHeightForRowAtIndexPath:",
-      @"tableView:heightForHeaderInSection:",
-      @"tableView:heightForFooterInSection:",
-      @"tableView:estimatedHeightForHeaderInSection:",
-      @"tableView:estimatedHeightForFooterInSection:",
-      @"tableView:viewForHeaderInSection:",
-      @"tableView:viewForFooterInSection:",
-      @"tableView:didSelectRowAtIndexPath:",
-      @"tableView:shouldHighlightRowAtIndexPath:",
-      @"tableView:willSelectRowAtIndexPath:",
-    ]];
-  });
-  return s;
-}
-
-@interface MJTableProxy : NSObject
-@property (nonatomic, weak) id target;
-@property (nonatomic, weak) UITableView *table;
-@property (nonatomic, assign) NSInteger sec;
-@property (nonatomic, strong) NSMutableArray *hold;
-@end
-
-@implementation MJTableProxy
-
-- (BOOL)respondsToSelector:(SEL)sel {
-  if ([specialNames() containsObject:NSStringFromSelector(sel)]) return YES;
-  return [self.target respondsToSelector:sel] || [super respondsToSelector:sel];
-}
-- (BOOL)conformsToProtocol:(Protocol *)p {
-  return [self.target conformsToProtocol:p] || [super conformsToProtocol:p];
-}
-- (BOOL)isKindOfClass:(Class)c {
-  return [self.target isKindOfClass:c] || [super isKindOfClass:c];
-}
-
-- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel {
-  NSMethodSignature *s = [self.target methodSignatureForSelector:sel];
-  if (s) return s;
-  struct objc_method_description d = protocol_getMethodDescription(@protocol(UITableViewDataSource), sel, NO, YES);
-  if (!d.name) d = protocol_getMethodDescription(@protocol(UITableViewDataSource), sel, YES, YES);
-  if (!d.name) d = protocol_getMethodDescription(@protocol(UITableViewDelegate), sel, NO, YES);
-  if (d.name && d.types) return [NSMethodSignature signatureWithObjCTypes:d.types];
-  return [super methodSignatureForSelector:sel];
-}
-
-- (id)keep:(id)o {
-  if (!self.hold) self.hold = [NSMutableArray array];
-  if (o) [self.hold addObject:o];
-  while (self.hold.count > 32) [self.hold removeObjectAtIndex:0];
-  return o;
-}
-
-- (UITableViewCell *)mjCell {
-  static NSString *rid = @"mj.settings.cell";
-  UITableViewCell *c = [self.table dequeueReusableCellWithIdentifier:rid];
-  if (!c) c = [[MJSettingCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid];
-  return c;
-}
-
-- (void)openMJPage {
-  UIResponder *r = self.table;
-  while (r && ![r isKindOfClass:UIViewController.class]) r = r.nextResponder;
-  UIViewController *vc = (UIViewController *)r;
-  if (!vc) return;
-  MJPageVC *p = [MJPageVC new];
-  p.overrideUserInterfaceStyle = vc.traitCollection.userInterfaceStyle;
-  if (vc.navigationController) {
-    [vc.navigationController pushViewController:p animated:YES];
-  } else {
-    p.modalPresentationStyle = UIModalPresentationFullScreen;
-    [vc presentViewController:p animated:YES completion:nil];
-  }
-}
-
-- (void)forwardInvocation:(NSInvocation *)inv {
-  SEL sel = inv.selector;
-  NSString *name = NSStringFromSelector(sel);
-  id tgt = self.target;
-  UITableView *tv = self.table;
-  NSInteger S = self.sec;
-  BOOL tr = [tgt respondsToSelector:sel];
-
-  if ([name isEqualToString:@"numberOfSectionsInTableView:"]) {
-    NSInteger n = 1;
-    if (tr) n = ((NSInteger (*)(id, SEL, id))objc_msgSend)(tgt, sel, tv);
-    n += 1;
-    [inv setReturnValue:&n];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:numberOfRowsInSection:"]) {
-    NSInteger sec = 0;
-    [inv getArgument:&sec atIndex:3];
-    NSInteger n = 1;
-    if (sec != S) n = tr ? ((NSInteger (*)(id, SEL, id, NSInteger))objc_msgSend)(tgt, sel, tv, origSec(sec, S)) : 0;
-    [inv setReturnValue:&n];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:cellForRowAtIndexPath:"]) {
-    __unsafe_unretained NSIndexPath *ip = nil;
-    [inv getArgument:&ip atIndex:3];
-    UITableViewCell *cell = nil;
-    if (ip.section == S) cell = [self mjCell];
-    else if (tr) cell = ((id (*)(id, SEL, id, id))objc_msgSend)(tgt, sel, tv, origPath(ip, S));
-    [self keep:cell];
-    __unsafe_unretained id out = cell;
-    [inv setReturnValue:&out];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:heightForRowAtIndexPath:"] ||
-      [name isEqualToString:@"tableView:estimatedHeightForRowAtIndexPath:"]) {
-    __unsafe_unretained NSIndexPath *ip = nil;
-    [inv getArgument:&ip atIndex:3];
-    BOOL est = [name containsString:@"estimated"];
-    CGFloat h;
-    if (ip.section == S) h = kRowH;
-    else if (tr) h = ((CGFloat (*)(id, SEL, id, id))objc_msgSend)(tgt, sel, tv, origPath(ip, S));
-    else h = est ? tv.estimatedRowHeight : tv.rowHeight;
-    [inv setReturnValue:&h];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:heightForHeaderInSection:"] ||
-      [name isEqualToString:@"tableView:estimatedHeightForHeaderInSection:"] ||
-      [name isEqualToString:@"tableView:heightForFooterInSection:"] ||
-      [name isEqualToString:@"tableView:estimatedHeightForFooterInSection:"]) {
-    NSInteger sec = 0;
-    [inv getArgument:&sec atIndex:3];
-    BOOL header = [name containsString:@"Header"];
-    BOOL est = [name containsString:@"estimated"];
-    CGFloat h;
-    if (sec == S) h = header ? kGap : CGFLOAT_MIN;
-    else if (tr) h = ((CGFloat (*)(id, SEL, id, NSInteger))objc_msgSend)(tgt, sel, tv, origSec(sec, S));
-    else if (header) h = est ? tv.estimatedSectionHeaderHeight : tv.sectionHeaderHeight;
-    else h = est ? tv.estimatedSectionFooterHeight : tv.sectionFooterHeight;
-    [inv setReturnValue:&h];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:viewForHeaderInSection:"] ||
-      [name isEqualToString:@"tableView:viewForFooterInSection:"]) {
-    NSInteger sec = 0;
-    [inv getArgument:&sec atIndex:3];
-    UIView *v = nil;
-    if (sec == S) { v = [UIView new]; v.backgroundColor = UIColor.clearColor; }
-    else if (tr) v = ((id (*)(id, SEL, id, NSInteger))objc_msgSend)(tgt, sel, tv, origSec(sec, S));
-    [self keep:v];
-    __unsafe_unretained id out = v;
-    [inv setReturnValue:&out];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:didSelectRowAtIndexPath:"]) {
-    __unsafe_unretained NSIndexPath *ip = nil;
-    [inv getArgument:&ip atIndex:3];
-    if (ip.section == S) {
-      [tv deselectRowAtIndexPath:ip animated:YES];
-      [self openMJPage];
-    } else if (tr) {
-      ((void (*)(id, SEL, id, id))objc_msgSend)(tgt, sel, tv, origPath(ip, S));
-    }
-    return;
-  }
-  if ([name isEqualToString:@"tableView:shouldHighlightRowAtIndexPath:"]) {
-    __unsafe_unretained NSIndexPath *ip = nil;
-    [inv getArgument:&ip atIndex:3];
-    BOOL b = YES;
-    if (ip.section != S && tr) b = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(tgt, sel, tv, origPath(ip, S));
-    [inv setReturnValue:&b];
-    return;
-  }
-  if ([name isEqualToString:@"tableView:willSelectRowAtIndexPath:"]) {
-    __unsafe_unretained NSIndexPath *ip = nil;
-    [inv getArgument:&ip atIndex:3];
-    NSIndexPath *res = ip;
-    if (ip.section != S && tr) {
-      NSIndexPath *r = ((id (*)(id, SEL, id, id))objc_msgSend)(tgt, sel, tv, origPath(ip, S));
-      if (r && r.section >= S) r = [NSIndexPath indexPathForRow:r.row inSection:r.section + 1];
-      res = r;
-    }
-    [self keep:res];
-    __unsafe_unretained id out = res;
-    [inv setReturnValue:&out];
-    return;
-  }
-
-  // 其它所有方法：把带 indexPath / section 的参数换算回抖音自己的编号，再原样转给抖音
-  NSMethodSignature *sig = inv.methodSignature;
-  NSMutableArray *keepArgs = [NSMutableArray array];
-  BOOL ours = NO;
-  for (NSUInteger i = 2; i < sig.numberOfArguments; i++) {
-    const char *t = [sig getArgumentTypeAtIndex:i];
-    if (t[0] == '@') {
-      __unsafe_unretained id a = nil;
-      [inv getArgument:&a atIndex:i];
-      if ([a isKindOfClass:NSIndexPath.class]) {
-        NSIndexPath *ip = a;
-        if (ip.section == S) { ours = YES; break; }
-        if (ip.section > S) {
-          NSIndexPath *n = origPath(ip, S);
-          [keepArgs addObject:n];
-          [inv setArgument:&n atIndex:i];
-        }
-      }
-    } else if ((t[0] == 'q' || t[0] == 'Q') && i == sig.numberOfArguments - 1 &&
-               ([name hasSuffix:@"InSection:"] || [name hasSuffix:@"forSection:"])) {
-      NSInteger sec = 0;
-      [inv getArgument:&sec atIndex:i];
-      if (sec == S) { ours = YES; break; }
-      if (sec > S) { sec -= 1; [inv setArgument:&sec atIndex:i]; }
-    }
-  }
-  if (ours || !tr) { setZeroReturn(inv); return; }
-  [inv invokeWithTarget:tgt];
-}
-@end
-
-#pragma mark - 找到设置页并安装
-
-static char kProxyKey;
-
-static BOOL isProxy(id o) { return o && object_getClass(o) == MJTableProxy.class; }
-
-static BOOL viewHasText(UIView *v, NSString *text) {
-  NSString *t = nil;
-  if ([v isKindOfClass:UILabel.class]) {
-    UILabel *l = (UILabel *)v;
-    t = l.text ?: l.attributedText.string;
-  }
-  if (!t.length) t = v.accessibilityLabel;
-  return t.length && [t containsString:text];
-}
-
-static UIView *findViewWithText(UIView *root, NSString *text) {
+// 只看 UILabel 的文字（不碰别的属性，避免触发抖音自己的耗时逻辑）
+static UIView *findLabelWithText(UIView *root, NSString *text) {
   NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-  NSUInteger idx = 0, budget = 3000;
+  NSUInteger idx = 0, budget = 2000;
   while (idx < q.count && budget-- > 0) {
     UIView *v = q[idx++];
-    if (viewHasText(v, text)) return v;
+    if ([v isKindOfClass:UILabel.class]) {
+      UILabel *l = (UILabel *)v;
+      NSString *t = l.text ?: l.attributedText.string;
+      if (t.length && [t containsString:text]) return v;
+    }
     [q addObjectsFromArray:v.subviews];
   }
   return nil;
 }
 
-static void installProxy(UITableView *tv, NSInteger S) {
-  if (isProxy(tv.dataSource)) return;
-  id ds = tv.dataSource, dl = tv.delegate;
-  MJTableProxy *p1 = [MJTableProxy new];
-  p1.target = ds; p1.table = tv; p1.sec = S;
-  MJTableProxy *p2 = p1;
-  if (dl && dl != ds) {
-    p2 = [MJTableProxy new];
-    p2.target = dl; p2.table = tv; p2.sec = S;
-  }
-  objc_setAssociatedObject(tv, &kProxyKey, @[p1, p2], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  tv.dataSource = (id)p1;
-  tv.delegate = (id)p2;
-  [tv reloadData];
+// 保险：装入设置页后 8 秒内如果闪退，下次启动会自动关掉设置入口，避免反复闪退
+static void armGuard(void) {
+  NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+  [d setDouble:[NSDate date].timeIntervalSince1970 forKey:kMJGuardKey];
+  [d synchronize];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    [d removeObjectForKey:kMJGuardKey];
+    [d synchronize];
+  });
+}
+
+static void installHeader(UITableView *tv) {
+  UIView *cur = tv.tableHeaderView;
+  if ([cur isKindOfClass:MJHeaderView.class]) return;
+  if (cur) tv.tableHeaderView = nil;   // 先摘下来，再放进我们的容器里
+  MJHeaderView *h = [[MJHeaderView alloc] initWithWidth:tv.bounds.size.width wrapped:cur];
+  tv.tableHeaderView = h;
 }
 
 static BOOL gDiagShown = NO;
 
 static void tryInject(UIViewController *vc) {
   @try {
+    if ([NSUserDefaults.standardUserDefaults boolForKey:kMJSettingsDisabledKey]) return;
     if (!vc.isViewLoaded || !vc.view.window) return;
-    UIView *label = findViewWithText(vc.view, @"账号与安全");
-    if (!label) return;
+    UIView *a = findLabelWithText(vc.view, @"账号与安全");
+    if (!a) return;
+    if (!findLabelWithText(vc.view, @"隐私设置")) return;   // 两个都在才认为是设置页
 
-    UIView *p = label;
-    while (p && ![p isKindOfClass:UITableViewCell.class]) p = p.superview;
-    UITableViewCell *cell = (UITableViewCell *)p;
-    UIView *q = cell.superview;
-    while (q && ![q isKindOfClass:UITableView.class]) q = q.superview;
-    UITableView *tv = (UITableView *)q;
+    UIView *p = a;
+    while (p && ![p isKindOfClass:UITableView.class]) p = p.superview;
+    UITableView *tv = (UITableView *)p;
 
-    if (!cell || !tv) {
+    if (!tv) {
       if (!gDiagShown) {
         gDiagShown = YES;
         NSMutableString *chain = [NSMutableString string];
-        UIView *c = label;
+        UIView *c = a;
         for (int i = 0; c && i < 7; i++, c = c.superview)
           [chain appendFormat:@"%@%s", NSStringFromClass(c.class), c.superview ? " < " : ""];
         showToast([NSString stringWithFormat:@"MJ诊断：设置页不是 UITableView\n页面=%@\n结构=%@",
@@ -736,9 +527,9 @@ static void tryInject(UIViewController *vc) {
       }
       return;
     }
-    NSIndexPath *ip = [tv indexPathForCell:cell];
-    if (!ip) return;
-    installProxy(tv, ip.section);
+    if ([tv.tableHeaderView isKindOfClass:MJHeaderView.class]) return;
+    armGuard();
+    installHeader(tv);
   } @catch (NSException *e) {
   }
 }
@@ -746,7 +537,7 @@ static void tryInject(UIViewController *vc) {
 static void scheduleInject(UIViewController *vc) {
   if ([vc isKindOfClass:UINavigationController.class] || [vc isKindOfClass:UITabBarController.class]) return;
   __weak UIViewController *w = vc;
-  for (NSNumber *d in @[@0.12, @0.5, @1.2]) {
+  for (NSNumber *d in @[@0.05, @0.3, @0.8, @1.6]) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
       UIViewController *v = w;
@@ -767,6 +558,15 @@ static void hookViewDidAppear(void) {
 
 __attribute__((constructor))
 static void mj_init(void) {
+  NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+  if ([d doubleForKey:kMJGuardKey] > 0) {   // 上次装入设置页后很快就闪退了
+    [d setBool:YES forKey:kMJSettingsDisabledKey];
+    [d removeObjectForKey:kMJGuardKey];
+    [d synchronize];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      showToast(@"MJ：上次进入设置页后闪退，已自动关闭设置入口（发 MJ 的特效不受影响）", 4);
+    });
+  }
   hookSetter(UITextView.class,  @selector(setText:), NO);
   hookSetter(UITextView.class,  @selector(setAttributedText:), YES);
   hookSetter(UITextField.class, @selector(setText:), NO);
