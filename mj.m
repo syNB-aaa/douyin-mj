@@ -17,6 +17,14 @@ static BOOL mjEnabled(void) {
   return v ? [v boolValue] : YES;   // 默认开启
 }
 
+// 「荡过去发爱心」那段的概率（0~100，默认 50）；「倒挂说 Hi」的概率 = 100 - 它
+static NSString *const kMJProbSwingKey = @"mj_prob_swing";
+static NSInteger mjProbSwing(void) {
+  id v = [NSUserDefaults.standardUserDefaults objectForKey:kMJProbSwingKey];
+  NSInteger p = v ? [v integerValue] : 50;
+  return MAX(0, MIN(100, p));
+}
+
 #pragma mark - 通用小工具
 
 static UIColor *dynColor(CGFloat lr, CGFloat lg, CGFloat lb, CGFloat dr, CGFloat dg, CGFloat db) {
@@ -202,7 +210,7 @@ static void playFromView(UIView *src) {
   __weak UIView *w = src;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (gCurrent) return;
-    NSURL *u = videoURL((int)arc4random_uniform(2));
+    NSURL *u = videoURL(((NSInteger)arc4random_uniform(100) < mjProbSwing()) ? 0 : 1);
     if (!u) return;
     UIView *s = w;
     UIViewController *vc = s ? pageVCForView(s) : nil;
@@ -258,7 +266,10 @@ static void jumpToAuthor(void) {
   UIButton *_back;
   UILabel *_title;
   UIView *_card1, *_card2;
-  UILabel *_l1, *_l2, *_red;
+  UILabel *_l1, *_l2;
+  UIView *_probCard, *_sep;
+  UILabel *_pl1, *_pl2, *_pc1, *_pc2;
+  UITextField *_pf1, *_pf2;
   UISwitch *_sw;
   UIImageView *_chev;
   BOOL _prevHidden;
@@ -315,12 +326,24 @@ static void jumpToAuthor(void) {
   [_card2 addSubview:_chev];
   [_card2 addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapAuthor)]];
 
-  _red = [UILabel new];
-  _red.text = @"此插件完全免费公益，如果你是购买的请立即退款";
-  _red.font = [UIFont systemFontOfSize:12];
-  _red.textColor = [UIColor colorWithRed:0.91 green:0.33 blue:0.27 alpha:1];
-  _red.numberOfLines = 0;
-  [self.view addSubview:_red];
+  _probCard = [UIView new];
+  _probCard.backgroundColor = cardBG();
+  _probCard.layer.cornerRadius = 12;
+  [self.view addSubview:_probCard];
+  _pl1 = [self probLabel:@"荡过去发爱心"];
+  _pl2 = [self probLabel:@"倒挂说 Hi"];
+  _pc1 = [self probLabel:@"%"];
+  _pc2 = [self probLabel:@"%"];
+  _pf1 = [self probField];
+  _pf2 = [self probField];
+  _sep = [UIView new];
+  _sep.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.25];
+  for (UIView *v in @[_pl1, _pl2, _pc1, _pc2, _pf1, _pf2, _sep]) [_probCard addSubview:v];
+  [self loadProbFields];
+
+  UITapGestureRecognizer *dismiss = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKB)];
+  dismiss.cancelsTouchesInView = NO;
+  [self.view addGestureRecognizer:dismiss];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -349,13 +372,69 @@ static void jumpToAuthor(void) {
   _l1.frame = CGRectMake(17, 0, W - 32 - 17 - 80, rowH);
   _sw.center = CGPointMake(_card1.bounds.size.width - 16 - _sw.bounds.size.width / 2, rowH / 2);
   y += rowH + 12;
+  _probCard.frame = CGRectMake(16, y, W - 32, rowH * 2);
+  CGFloat pw = _probCard.bounds.size.width;
+  _pl1.frame = CGRectMake(17, 0, pw - 17 - 100, rowH);
+  _pl2.frame = CGRectMake(17, rowH, pw - 17 - 100, rowH);
+  _pc1.frame = CGRectMake(pw - 16 - 16, 0, 16, rowH);
+  _pc2.frame = CGRectMake(pw - 16 - 16, rowH, 16, rowH);
+  _pf1.frame = CGRectMake(pw - 16 - 16 - 64, 0, 62, rowH);
+  _pf2.frame = CGRectMake(pw - 16 - 16 - 64, rowH, 62, rowH);
+  _sep.frame = CGRectMake(17, rowH - 0.25, pw - 17, 0.5);
+  y += rowH * 2 + 12;
   _card2.frame = CGRectMake(16, y, W - 32, rowH);
   _l2.frame = CGRectMake(17, 0, W - 32 - 17 - 40, rowH);
   _chev.frame = CGRectMake(_card2.bounds.size.width - 16 - 8, (rowH - 14) / 2, 8, 14);
-  y += rowH + 8;
-  CGSize rs = [_red sizeThatFits:CGSizeMake(W - 64, CGFLOAT_MAX)];
-  _red.frame = CGRectMake(32, y, W - 64, rs.height);
 }
+
+- (UILabel *)probLabel:(NSString *)t {
+  UILabel *l = [UILabel new];
+  l.text = t;
+  l.font = [UIFont systemFontOfSize:15];
+  l.textColor = UIColor.labelColor;
+  return l;
+}
+
+- (UITextField *)probField {
+  UITextField *f = [UITextField new];
+  f.keyboardType = UIKeyboardTypeNumberPad;
+  f.textAlignment = NSTextAlignmentRight;
+  f.font = [UIFont systemFontOfSize:15];
+  f.textColor = UIColor.labelColor;
+  UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+  tb.items = @[
+    [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+    [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(dismissKB)]
+  ];
+  [tb sizeToFit];
+  f.inputAccessoryView = tb;
+  [f addTarget:self action:@selector(probChanged:) forControlEvents:UIControlEventEditingChanged];
+  [f addTarget:self action:@selector(probEnded:) forControlEvents:UIControlEventEditingDidEnd];
+  return f;
+}
+
+- (void)loadProbFields {
+  NSInteger p = mjProbSwing();
+  _pf1.text = @(p).stringValue;
+  _pf2.text = @(100 - p).stringValue;
+}
+
+// 改其中一个，另一个自动变成 100 - 它
+- (void)probChanged:(UITextField *)f {
+  if (f.text.length == 0) return;   // 清空时先不动，等输入完
+  UITextField *other = (f == _pf1) ? _pf2 : _pf1;
+  NSInteger v = MAX(0, MIN(100, f.text.integerValue));
+  f.text = @(v).stringValue;        // 去掉前导 0，超过 100 按 100
+  other.text = @(100 - v).stringValue;
+  NSInteger swing = (f == _pf1) ? v : 100 - v;
+  [NSUserDefaults.standardUserDefaults setInteger:swing forKey:kMJProbSwingKey];
+}
+
+- (void)probEnded:(UITextField *)f {
+  if (f.text.length == 0) [self loadProbFields];   // 留空就恢复成已保存的值
+}
+
+- (void)dismissKB { [self.view endEditing:YES]; }
 
 - (void)switched:(UISwitch *)s {
   [NSUserDefaults.standardUserDefaults setBool:s.isOn forKey:kMJEnabledKey];
