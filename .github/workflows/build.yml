@@ -12,6 +12,7 @@ jobs:
           -framework UIKit -framework Foundation -framework CoreGraphics
           -framework AVFoundation -framework CoreImage -framework CoreVideo
           -framework CoreMedia -framework QuartzCore
+          -framework UserNotifications
           -install_name @executable_path/Frameworks/mj.dylib
           -o mj.dylib mj.m
       - uses: actions/upload-artifact@v4
