@@ -1432,7 +1432,7 @@ static id mjBuildSection(id refSec, id refItem) {
   kvSet(item, @"title", @"MJ特效");
   kvSet(item, @"detail", @"");
   // 行的样式照抄旁边抖音自己的设置项，这样每个版本都长得一样
-  kvSet(item, @"type", kvGet(refItem, @"type") ?: @0);
+  kvSet(item, @"type", @0);
   kvSet(item, @"cellType", kvGet(refItem, @"cellType") ?: @26);
   kvSet(item, @"colorStyle", kvGet(refItem, @"colorStyle") ?: @2);
   kvSet(item, @"svgIconImageName", @"ic_sapling_outlined");
@@ -1510,7 +1510,19 @@ static void mjHookSettingsModel(void) {
   IMP orig = method_getImplementation(m);
   method_setImplementation(m, imp_implementationWithBlock(^NSArray *(id self_) {
     NSArray *res = ((NSArray * (*)(id, SEL))orig)(self_, @selector(sectionDataArray));
-    @try { return mjInjectIntoSections(res); } @catch (NSException *e) { return res; }
+    @try {
+      NSArray *inj = mjInjectIntoSections(res);
+      if (inj != res) {
+        // 把改过的列表写回抖音自己存的那份，免得点击时它去读没改过的旧列表，点到错位的行
+        if (!kvSet(self_, @"sectionDataArray", inj)) {
+          Ivar iv = class_getInstanceVariable(object_getClass(self_), "_sectionDataArray");
+          if (iv) object_setIvar(self_, iv, inj);
+        }
+      }
+      return inj;
+    } @catch (NSException *e) {
+      return res;
+    }
   }));
 }
 
