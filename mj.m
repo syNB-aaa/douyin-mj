@@ -21,6 +21,7 @@ static NSString *const kMJMsgProbKey = @"mj_msg_prob_swing";
 static NSString *const kMJDiagKey = @"mj_diag_enabled";
 static NSString *const kMJLogKey = @"mj_diag_log";
 static NSString *const kAuthorID = @"syNB666chi78";
+static NSString *const kMJSettingsDisabledKey = @"mj_settings_disabled";
 
 static BOOL boolPref(NSString *k, BOOL d) {
   id v = [NSUserDefaults.standardUserDefaults objectForKey:k];
@@ -845,9 +846,15 @@ static char kSwitchKeyAssoc;
       [ws.navigationController pushViewController:v animated:YES];
     }],
   ]];
-  MJCardView *d = [MJCardView cardWithRows:@[
-    [self chevRow:kAuthorID tap:^{ jumpToAuthor(); }],
-  ]];
+  NSMutableArray *drows = [NSMutableArray array];
+  if ([NSUserDefaults.standardUserDefaults boolForKey:kMJSettingsDisabledKey]) {
+    [drows addObject:[self chevRow:@"设置页入口因闪退被自动关闭，点此重新启用" tap:^{
+      [NSUserDefaults.standardUserDefaults setBool:NO forKey:kMJSettingsDisabledKey];
+      showToast(@"已重新启用，请重启抖音后生效", 2.5);
+    }]];
+  }
+  [drows addObject:[self chevRow:kAuthorID tap:^{ jumpToAuthor(); }]];
+  MJCardView *d = [MJCardView cardWithRows:drows];
   _cards = @[a, b, c, d];
   for (MJCardView *x in _cards) [_scroll addSubview:x];
 }
@@ -960,6 +967,11 @@ static CAShapeLayer *shapeLayer(UIBezierPath *p, UIColor *fill, UIColor *stroke,
   CGFloat pad = 2.5, gap = 1.4;
   CGFloat rh = (kh - 2 * pad - 3 * gap) / 4;
   CGFloat kwid = (kw - 2 * pad - 9 * gap) / 10;
+  // 键盘是给猫用的，所以整个转 180°：空格键那排靠近猫，字母排靠近屏幕外
+  CGRect (^R)(CGRect) = ^CGRect(CGRect r) {
+    return CGRectMake(kx + kw - (r.origin.x - kx) - r.size.width,
+                      ky + kh - (r.origin.y - ky) - r.size.height, r.size.width, r.size.height);
+  };
   NSArray *rows = @[@"qwertyuiop", @"asdfghjkl", @"zxcvbnm"];
   CGFloat offs[3] = {0, kwid * 0.5, kwid * 1.0};
   for (int r = 0; r < 3; r++) {
@@ -967,19 +979,21 @@ static CAShapeLayer *shapeLayer(UIBezierPath *p, UIColor *fill, UIColor *stroke,
     CGFloat y = ky + pad + r * (rh + gap);
     CGFloat x = kx + pad + offs[r];
     for (NSUInteger i = 0; i < row.length; i++) {
-      CGRect kr = CGRectMake(x, y, kwid, rh);
+      CGRect kr = R(CGRectMake(x, y, kwid, rh));
       _keys[[row substringWithRange:NSMakeRange(i, 1)]] = [NSValue valueWithCGRect:kr];
       [keysPath appendPath:[UIBezierPath bezierPathWithRoundedRect:kr cornerRadius:1.2]];
       x += kwid + gap;
     }
     if (r == 2) {
-      _del = CGRectMake(x, y, kwid * 1.6, rh);
+      _del = R(CGRectMake(x, y, kwid * 1.6, rh));
       [keysPath appendPath:[UIBezierPath bezierPathWithRoundedRect:_del cornerRadius:1.2]];
     }
   }
   CGFloat y4 = ky + pad + 3 * (rh + gap);
-  _space = CGRectMake(kx + pad + kwid * 2.5, y4, kwid * 5.2, rh);
-  _ret = CGRectMake(CGRectGetMaxX(_space) + gap * 2, y4, kwid * 2.0, rh);
+  CGRect sp0 = CGRectMake(kx + pad + kwid * 2.5, y4, kwid * 5.2, rh);
+  CGRect rt0 = CGRectMake(CGRectGetMaxX(sp0) + gap * 2, y4, kwid * 2.0, rh);
+  _space = R(sp0);
+  _ret = R(rt0);
   [keysPath appendPath:[UIBezierPath bezierPathWithRoundedRect:_space cornerRadius:1.2]];
   [keysPath appendPath:[UIBezierPath bezierPathWithRoundedRect:_ret cornerRadius:1.2]];
   [self.layer addSublayer:shapeLayer(keysPath, UIColor.whiteColor, [UIColor colorWithWhite:0.6 alpha:0.7], 0.4)];
@@ -1164,10 +1178,19 @@ static void mjTyped(id tv) {
   NSString *old = objc_getAssociatedObject(tv, &kLastTextAssoc) ?: @"";
   objc_setAssociatedObject(tv, &kLastTextAssoc, [now copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
   if ([now isEqualToString:old]) return;
-  unichar c;
-  if (now.length > old.length && [now hasPrefix:old]) c = [now characterAtIndex:now.length - 1];
-  else if (now.length < old.length && [old hasPrefix:now]) c = 8;   // 删除
-  else c = ' ';                                                      // 选了候选词：当作按了空格
+  // 找出"新增的那一段"里最后一个字母/数字，就是刚按的键（拼音自动分词时也不会错）
+  NSString *pre = [old commonPrefixWithString:now options:0];
+  NSString *added = [now substringFromIndex:pre.length];
+  NSString *removed = [old substringFromIndex:pre.length];
+  unichar c = ' ';                                                   // 汉字/标点/选候选词：当作空格键
+  if (added.length == 0 && removed.length > 0) {
+    c = 8;                                                           // 删除
+  } else {
+    for (NSInteger i = (NSInteger)added.length - 1; i >= 0; i--) {
+      unichar ch = [added characterAtIndex:i];
+      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) { c = ch; break; }
+    }
+  }
   UIViewController *vc = pageVCForView(tv);
   UIView *host = vc.isViewLoaded ? vc.view : nil;
   MJPetView *pet = host ? petForHost(host, NO) : nil;
@@ -1176,7 +1199,6 @@ static void mjTyped(id tv) {
 
 #pragma mark - 设置页顶部的 MJ 卡片（挂在列表的 tableHeaderView 上，完全不碰抖音自己的数据）
 
-static NSString *const kMJSettingsDisabledKey = @"mj_settings_disabled";
 static NSString *const kMJGuardKey = @"mj_settings_guard_ts";
 static const CGFloat kRowH = 53.0;
 static const CGFloat kTopGap = 12.0;
@@ -1306,11 +1328,198 @@ static void installHeader(UITableView *tv) {
   tv.tableHeaderView = h;
 }
 
+#pragma mark - 备用入口：两根手指长按屏幕 1.2 秒，随时打开 MJ 设置
+
+static UIViewController *mjTopVC(UIViewController *vc) {
+  for (int i = 0; i < 12 && vc; i++) {
+    UIViewController *n = nil;
+    if (vc.presentedViewController) n = vc.presentedViewController;
+    else if ([vc isKindOfClass:UINavigationController.class]) n = ((UINavigationController *)vc).topViewController;
+    else if ([vc isKindOfClass:UITabBarController.class]) n = ((UITabBarController *)vc).selectedViewController;
+    if (!n || n == vc) break;
+    vc = n;
+  }
+  return vc;
+}
+
+static void openMJPageFromAnywhere(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    UIViewController *top = mjTopVC(keyWin().rootViewController);
+    if (!top || [top isKindOfClass:MJBaseVC.class]) return;
+    MJPageVC *p = [MJPageVC new];
+    p.overrideUserInterfaceStyle = top.traitCollection.userInterfaceStyle;
+    UINavigationController *nav = top.navigationController;
+    if (!nav && [top isKindOfClass:UINavigationController.class]) nav = (UINavigationController *)top;
+    if (nav) {
+      [nav pushViewController:p animated:YES];
+    } else {
+      p.modalPresentationStyle = UIModalPresentationFullScreen;
+      [top presentViewController:p animated:YES completion:nil];
+    }
+  });
+}
+
+@interface MJGestureHelper : NSObject <UIGestureRecognizerDelegate>
+@end
+@implementation MJGestureHelper
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b {
+  return YES;
+}
+- (void)pressed:(UILongPressGestureRecognizer *)g {
+  if (g.state != UIGestureRecognizerStateBegan) return;
+  [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+  openMJPageFromAnywhere();
+}
+@end
+
+static char kGestureAssoc;
+
+static void installFallbackGesture(void) {
+  UIWindow *w = keyWin();
+  if (!w || objc_getAssociatedObject(w, &kGestureAssoc)) return;
+  static MJGestureHelper *helper;
+  if (!helper) helper = [MJGestureHelper new];
+  UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:helper action:@selector(pressed:)];
+  g.numberOfTouchesRequired = 2;
+  g.minimumPressDuration = 1.2;
+  g.cancelsTouchesInView = NO;
+  g.delegate = helper;
+  [w addGestureRecognizer:g];
+  objc_setAssociatedObject(w, &kGestureAssoc, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+#pragma mark - 设置页里的"原生"入口（和抖音自己的设置项是同一种行，不是另一个图层）
+
+static Class gVMClass, gSecClass, gItemClass;
+static id gMJSection;
+static int gNativeInjected = 0;
+static BOOL gNativeHooked = NO;
+
+static Class findSettingClass(NSString *exact, const char *suffix) {
+  Class c = NSClassFromString(exact);
+  if (c) return c;
+  unsigned int cnt = 0;
+  Class *list = objc_copyClassList(&cnt);
+  Class best = Nil;
+  size_t bestLen = (size_t)-1, sl = strlen(suffix);
+  for (unsigned int i = 0; i < cnt; i++) {   // 类名前缀换了也能找到
+    const char *nm = class_getName(list[i]);
+    size_t l = strlen(nm);
+    if (l >= sl && strcmp(nm + l - sl, suffix) == 0 && strstr(nm, "Setting") && l < bestLen) {
+      best = list[i];
+      bestLen = l;
+    }
+  }
+  free(list);
+  return best;
+}
+
+static id kvGet(id o, NSString *key) {
+  if (!o) return nil;
+  @try { return [o valueForKey:key]; } @catch (NSException *e) { return nil; }
+}
+static BOOL kvSet(id o, NSString *key, id val) {
+  if (!o || !key.length) return NO;
+  NSString *setter = [NSString stringWithFormat:@"set%@%@:", [[key substringToIndex:1] uppercaseString], [key substringFromIndex:1]];
+  if (![o respondsToSelector:NSSelectorFromString(setter)]) return NO;
+  @try { [o setValue:val forKey:key]; return YES; } @catch (NSException *e) { return NO; }
+}
+
+static id mjBuildSection(id refSec, id refItem) {
+  if (gMJSection) return gMJSection;
+  id item = [[gItemClass alloc] init];
+  kvSet(item, @"identifier", @"mj.entry");
+  kvSet(item, @"title", @"MJ特效");
+  kvSet(item, @"detail", @"");
+  // 行的样式照抄旁边抖音自己的设置项，这样每个版本都长得一样
+  kvSet(item, @"type", kvGet(refItem, @"type") ?: @0);
+  kvSet(item, @"cellType", kvGet(refItem, @"cellType") ?: @26);
+  kvSet(item, @"colorStyle", kvGet(refItem, @"colorStyle") ?: @2);
+  kvSet(item, @"svgIconImageName", @"ic_sapling_outlined");
+  kvSet(item, @"isEnable", @YES);
+  kvSet(item, @"cellTappedBlock", [^{ openMJPageFromAnywhere(); } copy]);
+  id sec = [[gSecClass alloc] init];
+  kvSet(sec, @"sectionHeaderTitle", @"");
+  kvSet(sec, @"sectionHeaderHeight", @20);
+  kvSet(sec, @"type", kvGet(refSec, @"type") ?: @0);
+  kvSet(sec, @"itemArray", @[item]);
+  gMJSection = sec;
+  return sec;
+}
+
+static void mjArmGuardOnce(void) {
+  static BOOL armed = NO;
+  if (armed) return;
+  armed = YES;
+  armGuard();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ armed = NO; });
+}
+
+// 在抖音自己算出来的"设置分组列表"里，往「账号」分组前面插一个 MJ 分组
+static NSArray *mjInjectIntoSections(NSArray *orig) {
+  if (![orig isKindOfClass:NSArray.class] || !orig.count) return orig;
+  if ([NSUserDefaults.standardUserDefaults boolForKey:kMJSettingsDisabledKey]) return orig;
+  NSInteger idx = -1;
+  id acc = nil;
+  for (NSUInteger i = 0; i < orig.count; i++) {
+    id sec = orig[i];
+    NSArray *items = kvGet(sec, @"itemArray");
+    if (![items isKindOfClass:NSArray.class]) items = @[];
+    for (id it in items) if ([kvGet(it, @"identifier") isEqual:@"mj.entry"]) return orig;   // 已经有了
+    if (idx >= 0) continue;
+    id title = kvGet(sec, @"sectionHeaderTitle");
+    BOOL hit = [title isKindOfClass:NSString.class] && [title isEqualToString:@"账号"];
+    if (!hit) for (id it in items) {
+      id t = kvGet(it, @"title");
+      if ([t isKindOfClass:NSString.class] && [t containsString:@"账号与安全"]) { hit = YES; break; }
+    }
+    if (hit) { idx = (NSInteger)i; acc = sec; }
+  }
+  if (idx < 0) return orig;
+  NSArray *accItems = kvGet(acc, @"itemArray");
+  id sec = mjBuildSection(acc, [accItems isKindOfClass:NSArray.class] ? accItems.firstObject : nil);
+  if (!sec) return orig;
+  NSMutableArray *n = [orig mutableCopy];
+  [n insertObject:sec atIndex:idx];
+  gNativeInjected++;
+  mjArmGuardOnce();
+  static BOOL logged = NO;
+  if (!logged) {
+    logged = YES;
+    NSMutableArray *ts = [NSMutableArray array];
+    for (id x in orig) {
+      id t = kvGet(x, @"sectionHeaderTitle");
+      [ts addObject:[t isKindOfClass:NSString.class] && [t length] ? t : @"(无标题)"];
+    }
+    diagLog(@"[设置页] 已插入原生入口，分组=%@", [ts componentsJoinedByString:@"|"]);
+  }
+  return n;
+}
+
+static void mjHookSettingsModel(void) {
+  if (gNativeHooked) return;
+  gVMClass = findSettingClass(@"AWESettingsViewModel", "SettingsViewModel");
+  gSecClass = findSettingClass(@"AWESettingSectionModel", "SettingSectionModel");
+  gItemClass = findSettingClass(@"AWESettingItemModel", "SettingItemModel");
+  diagLog(@"[设置页类] VM=%@ Section=%@ Item=%@", gVMClass ? NSStringFromClass(gVMClass) : @"没找到",
+          gSecClass ? NSStringFromClass(gSecClass) : @"没找到", gItemClass ? NSStringFromClass(gItemClass) : @"没找到");
+  if (!gVMClass || !gSecClass || !gItemClass) return;
+  Method m = class_getInstanceMethod(gVMClass, @selector(sectionDataArray));
+  if (!m) { diagLog(@"[设置页类] %@ 没有 sectionDataArray", NSStringFromClass(gVMClass)); return; }
+  gNativeHooked = YES;
+  IMP orig = method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^NSArray *(id self_) {
+    NSArray *res = ((NSArray * (*)(id, SEL))orig)(self_, @selector(sectionDataArray));
+    @try { return mjInjectIntoSections(res); } @catch (NSException *e) { return res; }
+  }));
+}
+
 static BOOL gDiagShown = NO;
 
 static void tryInject(UIViewController *vc) {
   @try {
     if ([NSUserDefaults.standardUserDefaults boolForKey:kMJSettingsDisabledKey]) return;
+    if (gNativeInjected > 0) return;   // 原生入口已经插进去了，就不用顶部卡片
     if (!vc.isViewLoaded || !vc.view.window) return;
     UIView *a = findLabelWithText(vc.view, @"账号与安全");
     if (!a) return;
@@ -1341,6 +1550,8 @@ static void tryInject(UIViewController *vc) {
 
 static void scheduleInject(UIViewController *vc) {
   if ([vc isKindOfClass:UINavigationController.class] || [vc isKindOfClass:UITabBarController.class]) return;
+  installFallbackGesture();
+  diagLog(@"[页面] %@", NSStringFromClass(vc.class));
   __weak UIViewController *w = vc;
   for (NSNumber *d in @[@0.05, @0.3, @0.8, @1.6]) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)),
@@ -1499,6 +1710,13 @@ static void mj_init(void) {
   hookSetter(UITextField.class, @selector(setAttributedText:), YES);
   hookViewDidAppear();
   hookNotificationCenter();
+  mjHookSettingsModel();
+  for (NSNumber *t in @[@1, @3, @6, @12, @25]) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      mjHookSettingsModel();
+      installFallbackGesture();
+    });
+  }
 
   // 桌宠：输入框开始/结束编辑、文字变化
   NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
