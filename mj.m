@@ -65,7 +65,7 @@ static void diagLog(NSString *fmt, ...) {
                     dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
   @synchronized (gLogLock) {
     [gLog addObject:[NSString stringWithFormat:@"%@ %@", tm, s]];
-    while (gLog.count > 150) [gLog removeObjectAtIndex:0];
+    while (gLog.count > 300) [gLog removeObjectAtIndex:0];
   }
   dispatch_async(dispatch_get_main_queue(), ^{
     static BOOL pending = NO;
@@ -440,7 +440,7 @@ static void mjPlayMessageSpider(NSString *name, BOOL force) {
     if (!u || !w) return;
     MJOverlay *o = [MJOverlay new];
     gCurrent = o;
-    o.rate = 0.6;   // 放慢，方便看清气泡里的字
+    o.rate = 1.0;   // 正常速度
     o.track = swing ? kTrackSwing : kTrackDrop;
     o.trackN = swing ? kTrackSwingN : kTrackDropN;
     o.bubbleAbove = swing;   // 荡过去：气泡在头上方；倒挂：气泡在头下方（他倒着，也就是他的"头顶"）
@@ -739,6 +739,8 @@ static void jumpToAuthor(void) {
 @implementation MJLogVC {
   UITextView *_tv;
   UIButton *_copy, *_clear;
+  NSTimer *_timer;
+  NSString *_lastText;
 }
 - (void)viewDidLoad {
   self.pageTitle = @"诊断记录";
@@ -763,7 +765,22 @@ static void jumpToAuthor(void) {
 }
 - (void)reload {
   NSString *t = diagText();
-  _tv.text = t.length ? t : @"（还没有记录）\n\n打开「收集诊断记录」开关，让好友给你发一条私信，再回到这里查看。";
+  _lastText = t;
+  _tv.text = t.length ? t : @"（还没有记录）\n\n打开「收集诊断记录」开关，这里会马上出现一行「开始记录」。之后你在抖音里切换页面、收到通知或弹出提示，都会一条条出现在这里（每秒自动刷新）。";
+  if (t.length) [_tv scrollRangeToVisible:NSMakeRange(_tv.text.length, 0)];
+}
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  __weak MJLogVC *w = self;
+  _timer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+    MJLogVC *me = w;
+    if (me && ![diagText() isEqualToString:me->_lastText]) [me reload];
+  }];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  [_timer invalidate];
+  _timer = nil;
 }
 - (void)layoutContent {
   CGRect c = self.contentRect;
@@ -817,7 +834,10 @@ static char kSwitchKeyAssoc;
   NSString *k = objc_getAssociatedObject(s, &kSwitchKeyAssoc);
   if (!k) return;
   [NSUserDefaults.standardUserDefaults setBool:s.isOn forKey:k];
-  if ([k isEqualToString:kMJDiagKey]) gDiagOn = s.isOn;
+  if ([k isEqualToString:kMJDiagKey]) {
+    gDiagOn = s.isOn;
+    if (gDiagOn) diagLog(@"[开始记录] 诊断已开启，版本 41.6 起记录通知、页面和新弹出的视图");
+  }
 }
 
 - (void)viewDidLoad {
@@ -1590,6 +1610,8 @@ static BOOL noteInteresting(NSString *name) {
   if (!name.length) return NO;
   for (NSString *p in @[@"UI", @"NS", @"_UI", @"_NS", @"AV", @"CA", @"WK", @"kCF", @"com.apple", @"MP", @"CT", @"SB", @"__"])
     if ([name hasPrefix:p]) return NO;
+  for (NSString *p in @[@"AWE", @"IES", @"Aweme", @"BD", @"TT"])   // 抖音自己的通知都记下来
+    if ([name hasPrefix:p]) return YES;
   if ([name containsString:@"IM"]) return YES;
   NSString *l = name.lowercaseString;
   for (NSString *k in @[@"message", @"msg", @"chat", @"conversation", @"unread", @"receive", @"push", @"notice"])
@@ -1599,12 +1621,14 @@ static BOOL noteInteresting(NSString *name) {
 
 static void diagNote(NSString *name, NSDictionary *info) {
   if (!gDiagOn || !noteInteresting(name)) return;
-  static NSString *lastName;
-  static CFTimeInterval lastT = 0;
+  static NSMutableDictionary<NSString *, NSNumber *> *last;
   CFTimeInterval now = CACurrentMediaTime();
-  if ([name isEqualToString:lastName] && now - lastT < 1.0) return;
-  lastName = name;
-  lastT = now;
+  @synchronized (gLogLock) {
+    if (!last) last = [NSMutableDictionary dictionary];
+    if (now - [last[name] doubleValue] < 3.0) return;
+    last[name] = @(now);
+    if (last.count > 600) [last removeAllObjects];
+  }
   diagLog(@"[通知] %@ {%@}", name, diagKeys(info));
 }
 
@@ -1704,6 +1728,32 @@ static void diagPoll(void) {
   inited = YES;
 }
 
+static void hookViewMove(void) {
+  Method m = class_getInstanceMethod(UIView.class, @selector(didMoveToWindow));
+  if (!m) return;
+  IMP orig = method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^(UIView *self_) {
+    ((void (*)(id, SEL))orig)(self_, @selector(didMoveToWindow));
+    if (!gDiagOn || !self_.window) return;
+    const char *nm = object_getClassName(self_);
+    if (!nm || strncmp(nm, "UI", 2) == 0 || strncmp(nm, "_UI", 3) == 0 || strncmp(nm, "CA", 2) == 0) return;
+    static const char *tokens[] = {"anner", "oast", "otice", "otif", "Tip", "essage", "Msg", "emind", "Push", "ubble", "opup", "IM", "Alert"};
+    BOOL hit = NO;
+    for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) if (strstr(nm, tokens[i])) { hit = YES; break; }
+    if (!hit) return;
+    NSString *cn = [NSString stringWithUTF8String:nm];
+    static NSMutableDictionary<NSString *, NSNumber *> *last;
+    CFTimeInterval now = CACurrentMediaTime();
+    @synchronized (gLogLock) {
+      if (!last) last = [NSMutableDictionary dictionary];
+      if (now - [last[cn] doubleValue] < 2.0) return;
+      last[cn] = @(now);
+      if (last.count > 400) [last removeAllObjects];
+    }
+    diagLog(@"[新视图] %@ 文字：%@", cn, labelTexts(self_));
+  }));
+}
+
 __attribute__((constructor))
 static void mj_init(void) {
   diagLoad();
@@ -1722,6 +1772,7 @@ static void mj_init(void) {
   hookSetter(UITextField.class, @selector(setAttributedText:), YES);
   hookViewDidAppear();
   hookNotificationCenter();
+  hookViewMove();
   mjHookSettingsModel();
   for (NSNumber *t in @[@1, @3, @6, @12, @25]) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
