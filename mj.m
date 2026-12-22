@@ -22,6 +22,7 @@ static NSString *const kMJDiagKey = @"mj_diag_enabled";
 static NSString *const kMJLogKey = @"mj_diag_log";
 static NSString *const kAuthorID = @"syNB666chi78";
 static NSString *const kMJSettingsDisabledKey = @"mj_settings_disabled";
+static char kLastTextAssoc;   // 桌宠记住输入框上一次的文字
 
 static BOOL boolPref(NSString *k, BOOL d) {
   id v = [NSUserDefaults.standardUserDefaults objectForKey:k];
@@ -36,6 +37,7 @@ static NSInteger probPref(NSString *k) {   // 「荡过去发爱心」的概率 
 #pragma mark - 诊断记录（用来摸清抖音收到私信时的内部动静）
 
 static BOOL gDiagOn = NO;
+static void mjInstallDiagHooks(void);
 static NSMutableArray<NSString *> *gLog;
 static NSObject *gLogLock;
 
@@ -181,7 +183,7 @@ static const CGFloat kTail = 14, kPadX = 14, kPadY = 10;
 
 @implementation MJBubbleView {
   UILabel *_label;
-  CAShapeLayer *_shape, *_patch;
+  CAShapeLayer *_shape;
 }
 - (instancetype)initWithText:(NSString *)t {
   self = [super initWithFrame:CGRectZero];
@@ -196,9 +198,6 @@ static const CGFloat kTail = 14, kPadX = 14, kPadY = 10;
   _shape.shadowRadius = 3;
   _shape.shadowOffset = CGSizeMake(0, 2);
   [self.layer addSublayer:_shape];
-  _patch = [CAShapeLayer layer];     // 盖住气泡和尖角之间多出来的那段黑线
-  _patch.fillColor = UIColor.whiteColor.CGColor;
-  [self.layer addSublayer:_patch];
   _label = [UILabel new];
   _label.text = t;
   _label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
@@ -215,28 +214,36 @@ static const CGFloat kTail = 14, kPadX = 14, kPadY = 10;
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-  CGFloat bodyH = H - kTail;
-  CGFloat bodyY = self.tailBelow ? 0 : kTail;
-  CGRect body = CGRectInset(CGRectMake(0, bodyY, W, bodyH), 1.5, 1.5);
-  UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:16];
-  CGFloat tx = MAX(24, MIN(W - 24, self.tailX));
-  UIBezierPath *tri = [UIBezierPath bezierPath];
-  CGFloat seam;
-  if (self.tailBelow) {
-    seam = bodyH - 1.5;
-    [tri moveToPoint:CGPointMake(tx - 9, seam)];
-    [tri addLineToPoint:CGPointMake(tx, H - 1.5)];
-    [tri addLineToPoint:CGPointMake(tx + 9, seam)];
-  } else {
-    seam = kTail + 1.5;
-    [tri moveToPoint:CGPointMake(tx - 9, seam)];
-    [tri addLineToPoint:CGPointMake(tx, 1.5)];
-    [tri addLineToPoint:CGPointMake(tx + 9, seam)];
+  CGFloat lw = 1.5, r = 16, half = 9;
+  CGFloat x0 = lw, x1 = W - lw;
+  CGFloat y0 = self.tailBelow ? lw : kTail + lw;
+  CGFloat y1 = self.tailBelow ? H - kTail - lw : H - lw;
+  CGFloat tx = MAX(x0 + r + half, MIN(x1 - r - half, self.tailX));
+  // 气泡和尖角是同一条轮廓线，接口处天然没有横线
+  UIBezierPath *p = [UIBezierPath bezierPath];
+  [p moveToPoint:CGPointMake(x0 + r, y0)];
+  if (!self.tailBelow) {
+    [p addLineToPoint:CGPointMake(tx - half, y0)];
+    [p addLineToPoint:CGPointMake(tx, lw)];
+    [p addLineToPoint:CGPointMake(tx + half, y0)];
   }
-  [p appendPath:tri];
+  [p addLineToPoint:CGPointMake(x1 - r, y0)];
+  [p addArcWithCenter:CGPointMake(x1 - r, y0 + r) radius:r startAngle:-M_PI_2 endAngle:0 clockwise:YES];
+  [p addLineToPoint:CGPointMake(x1, y1 - r)];
+  [p addArcWithCenter:CGPointMake(x1 - r, y1 - r) radius:r startAngle:0 endAngle:M_PI_2 clockwise:YES];
+  if (self.tailBelow) {
+    [p addLineToPoint:CGPointMake(tx + half, y1)];
+    [p addLineToPoint:CGPointMake(tx, H - lw)];
+    [p addLineToPoint:CGPointMake(tx - half, y1)];
+  }
+  [p addLineToPoint:CGPointMake(x0 + r, y1)];
+  [p addArcWithCenter:CGPointMake(x0 + r, y1 - r) radius:r startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
+  [p addLineToPoint:CGPointMake(x0, y0 + r)];
+  [p addArcWithCenter:CGPointMake(x0 + r, y0 + r) radius:r startAngle:M_PI endAngle:M_PI + M_PI_2 clockwise:YES];
+  [p closePath];
   _shape.path = p.CGPath;
-  _patch.path = [UIBezierPath bezierPathWithRect:CGRectMake(tx - 8, seam - 2.2, 16, 4.4)].CGPath;
-  _label.frame = CGRectMake(kPadX, bodyY + kPadY, W - 2 * kPadX, bodyH - 2 * kPadY);
+  CGFloat bodyY = self.tailBelow ? 0 : kTail;
+  _label.frame = CGRectMake(kPadX, bodyY + kPadY, W - 2 * kPadX, H - kTail - 2 * kPadY);
 }
 @end
 
@@ -254,6 +261,8 @@ static const CGFloat kTail = 14, kPadX = 14, kPadY = 10;
 @property (nonatomic, assign) BOOL bubbleAbove;       // YES：气泡在头上面
 @property (nonatomic, copy) NSString *bubbleText;
 @property (nonatomic, strong) MJBubbleView *bubble;
+@property (nonatomic, copy) NSString *prevCategory;
+@property (nonatomic, assign) NSUInteger prevOptions;
 @end
 
 static MJOverlay *gCurrent;
@@ -267,6 +276,8 @@ static MJOverlay *gCurrent;
   if (self.rate <= 0) self.rate = 1.0;
 
   AVAudioSession *as = [AVAudioSession sharedInstance];
+  self.prevCategory = as.category;
+  self.prevOptions = as.categoryOptions;
   [as setCategory:AVAudioSessionCategoryPlayback
       withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
   [as setActive:YES error:nil];
@@ -292,7 +303,10 @@ static MJOverlay *gCurrent;
     [self.view addSubview:self.bubble];
   }
 
-  self.ctx = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace: [NSNull null]}];
+  static CIContext *sharedCtx;
+  static dispatch_once_t ctxOnce;
+  dispatch_once(&ctxOnce, ^{ sharedCtx = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace: [NSNull null]}]; });
+  self.ctx = sharedCtx;
   self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
   [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 
@@ -375,9 +389,15 @@ static MJOverlay *gCurrent;
   by = MAX(50, MIN(v.height - bs.height - 20, by));
   self.bubble.tailBelow = self.bubbleAbove;
   self.bubble.tailX = px - bx;
-  self.bubble.frame = CGRectMake(bx, by, bs.width, bs.height);
+  self.bubble.bounds = CGRectMake(0, 0, bs.width, bs.height);
+  self.bubble.center = CGPointMake(bx + bs.width / 2, by + bs.height / 2);
   [self.bubble setNeedsLayout];
-  if (self.bubble.alpha < 1) [UIView animateWithDuration:0.15 animations:^{ self.bubble.alpha = 1; }];
+  if (self.bubble.alpha < 0.01) {   // 出现时轻轻弹一下
+    self.bubble.transform = CGAffineTransformMakeScale(0.6, 0.6);
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.65 initialSpringVelocity:0.4 options:0
+                     animations:^{ self.bubble.alpha = 1; self.bubble.transform = CGAffineTransformIdentity; }
+                     completion:nil];
+  }
 }
 
 - (void)finish {
@@ -385,6 +405,10 @@ static MJOverlay *gCurrent;
   [self.link invalidate];
   self.link = nil;
   [self.player pause];
+  AVAudioSession *as = [AVAudioSession sharedInstance];
+  if (self.prevCategory && [as.category isEqualToString:AVAudioSessionCategoryPlayback] &&
+      as.categoryOptions == AVAudioSessionCategoryOptionMixWithOthers)
+    [as setCategory:self.prevCategory withOptions:self.prevOptions error:nil];
   [self.view removeFromSuperview];
   [NSNotificationCenter.defaultCenter removeObserver:self];
   gCurrent = nil;
@@ -418,6 +442,8 @@ static void hookSetter(Class c, SEL sel, BOOL attr) {
     NSString *old = [self_ text];
     ((void (*)(id, SEL, id))orig)(self_, sel, val);
     NSString *now = attr ? [(NSAttributedString *)val string] : val;
+    if (objc_getAssociatedObject(self_, &kLastTextAssoc))   // 程序改了文字（比如发送后清空），同步一下
+      objc_setAssociatedObject(self_, &kLastTextAssoc, now ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSString *t = [old stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (now.length == 0 && [t caseInsensitiveCompare:@"MJ"] == NSOrderedSame) playFromView(self_);
   }));
@@ -514,6 +540,18 @@ static void jumpToAuthor(void) {
   return self;
 }
 - (void)tapped { if (self.onTap) self.onTap(); }
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
+  if (self.onTap) self.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.14];
+  [super touchesBegan:t withEvent:e];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
+  [UIView animateWithDuration:0.25 animations:^{ self.backgroundColor = UIColor.clearColor; }];
+  [super touchesEnded:t withEvent:e];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
+  [UIView animateWithDuration:0.25 animations:^{ self.backgroundColor = UIColor.clearColor; }];
+  [super touchesCancelled:t withEvent:e];
+}
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGFloat W = self.bounds.size.width, H = self.bounds.size.height, aw = 0;
@@ -556,8 +594,6 @@ static void jumpToAuthor(void) {
   _slider.minimumValue = 0;
   _slider.maximumValue = 100;
   _slider.value = probPref(key);
-  _slider.minimumTrackTintColor = [UIColor colorWithRed:0.42 green:0.80 blue:0.55 alpha:1];
-  _slider.maximumTrackTintColor = [UIColor colorWithRed:0.95 green:0.62 blue:0.40 alpha:1];
   [_slider addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
   [self addSubview:_slider];
   [self refresh];
@@ -836,7 +872,7 @@ static char kSwitchKeyAssoc;
   [NSUserDefaults.standardUserDefaults setBool:s.isOn forKey:k];
   if ([k isEqualToString:kMJDiagKey]) {
     gDiagOn = s.isOn;
-    if (gDiagOn) diagLog(@"[开始记录] 诊断已开启，版本 41.6 起记录通知、页面和新弹出的视图");
+    if (gDiagOn) { mjInstallDiagHooks(); diagLog(@"[开始记录] 诊断已开启"); }
   }
 }
 
@@ -1041,6 +1077,10 @@ static CAShapeLayer *shapeLayer(UIBezierPath *p, UIColor *fill, UIColor *stroke,
   return self;
 }
 
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e {   // 只有猫和键盘能点，空白处不挡下面的内容
+  return CGRectContainsPoint(CGRectMake(44, 8, 64, 80), p) || CGRectContainsPoint(CGRectMake(3, 80, 132, 38), p);
+}
+
 - (CGRect)rectForChar:(unichar)c {
   if (c == ' ') return _space;
   if (c == '\n' || c == '\r') return _ret;
@@ -1127,7 +1167,7 @@ static CAShapeLayer *shapeLayer(UIBezierPath *p, UIColor *fill, UIColor *stroke,
 }
 @end
 
-static char kPetAssoc, kLastTextAssoc;
+static char kPetAssoc;
 
 static MJPetView *petForHost(UIView *host, BOOL create) {
   MJPetView *p = objc_getAssociatedObject(host, &kPetAssoc);
@@ -1158,6 +1198,8 @@ static void placePet(MJPetView *pet, UIView *host, UIView *input) {
 
 static void mjPetBegin(id input) {
   if (!boolPref(kMJPetKey, YES) || ![input isKindOfClass:UIView.class]) return;
+  if ([input respondsToSelector:@selector(isSecureTextEntry)] && [input isSecureTextEntry]) return;   // 密码框不出现
+  objc_setAssociatedObject(input, &kLastTextAssoc, [input text] ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
   __weak UIView *w = input;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     UIView *tv = w;
@@ -1165,6 +1207,7 @@ static void mjPetBegin(id input) {
     UIViewController *vc = pageVCForView(tv);
     UIView *host = vc.isViewLoaded ? vc.view : nil;
     if (!host || !host.window) return;
+    if ([vc isKindOfClass:UIAlertController.class] || [vc isKindOfClass:MJBaseVC.class]) return;
     MJPetView *pet = petForHost(host, YES);
     if (pet.superview != host) [host addSubview:pet];
     [host bringSubviewToFront:pet];
@@ -1194,6 +1237,7 @@ static void mjPetEnd(id input) {
 static void mjTyped(id tv) {
   if (!boolPref(kMJPetKey, YES) || ![tv isKindOfClass:UIView.class]) return;
   if (![tv isFirstResponder]) return;
+  if ([tv respondsToSelector:@selector(isSecureTextEntry)] && [tv isSecureTextEntry]) return;
   NSString *now = [tv text] ?: @"";
   NSString *old = objc_getAssociatedObject(tv, &kLastTextAssoc) ?: @"";
   objc_setAssociatedObject(tv, &kLastTextAssoc, [now copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -1334,7 +1378,15 @@ static void armGuard(void) {
   NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
   [d setDouble:[NSDate date].timeIntervalSince1970 forKey:kMJGuardKey];
   [d synchronize];
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{   // 切后台、上划关闭都会先走这里；真闪退不会
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+        usingBlock:^(NSNotification *n) {
+          [NSUserDefaults.standardUserDefaults removeObjectForKey:kMJGuardKey];
+          [NSUserDefaults.standardUserDefaults synchronize];
+        }];
+  });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     [d removeObjectForKey:kMJGuardKey];
     [d synchronize];
   });
@@ -1481,6 +1533,8 @@ static NSArray *mjInjectIntoSections(NSArray *orig) {
   if ([NSUserDefaults.standardUserDefaults boolForKey:kMJSettingsDisabledKey]) return orig;
   NSInteger idx = -1;
   id acc = nil;
+  BOOL hasGeneral = NO;   // 主设置页一定同时有「账号」和「通用」
+  for (id x in orig) if ([kvGet(x, @"sectionHeaderTitle") isEqual:@"通用"]) hasGeneral = YES;
   for (NSUInteger i = 0; i < orig.count; i++) {
     id sec = orig[i];
     NSArray *items = kvGet(sec, @"itemArray");
@@ -1488,7 +1542,7 @@ static NSArray *mjInjectIntoSections(NSArray *orig) {
     for (id it in items) if ([kvGet(it, @"identifier") isEqual:@"mj.entry"]) return orig;   // 已经有了
     if (idx >= 0) continue;
     id title = kvGet(sec, @"sectionHeaderTitle");
-    BOOL hit = [title isKindOfClass:NSString.class] && [title isEqualToString:@"账号"];
+    BOOL hit = hasGeneral && [title isKindOfClass:NSString.class] && [title isEqualToString:@"账号"];
     if (!hit) for (id it in items) {
       id t = kvGet(it, @"title");
       if ([t isKindOfClass:NSString.class] && [t containsString:@"账号与安全"]) { hit = YES; break; }
@@ -1637,7 +1691,7 @@ static void hookNotificationCenter(void) {
   Method m1 = class_getInstanceMethod(c, @selector(postNotification:));
   if (m1) {
     IMP o = method_getImplementation(m1);
-    method_setImplementation(m1, imp_implementationWithBlock(^(id s, NSNotification *n) {
+    method_setImplementation(m1, imp_implementationWithBlock(^(__unsafe_unretained id s, __unsafe_unretained NSNotification *n) {
       if (gDiagOn) diagNote(n.name, n.userInfo);
       ((void (*)(id, SEL, id))o)(s, @selector(postNotification:), n);
     }));
@@ -1645,7 +1699,7 @@ static void hookNotificationCenter(void) {
   Method m2 = class_getInstanceMethod(c, @selector(postNotificationName:object:));
   if (m2) {
     IMP o = method_getImplementation(m2);
-    method_setImplementation(m2, imp_implementationWithBlock(^(id s, NSString *name, id obj) {
+    method_setImplementation(m2, imp_implementationWithBlock(^(__unsafe_unretained id s, NSString *name, __unsafe_unretained id obj) {
       if (gDiagOn) diagNote(name, nil);
       ((void (*)(id, SEL, id, id))o)(s, @selector(postNotificationName:object:), name, obj);
     }));
@@ -1653,7 +1707,7 @@ static void hookNotificationCenter(void) {
   Method m3 = class_getInstanceMethod(c, @selector(postNotificationName:object:userInfo:));
   if (m3) {
     IMP o = method_getImplementation(m3);
-    method_setImplementation(m3, imp_implementationWithBlock(^(id s, NSString *name, id obj, NSDictionary *info) {
+    method_setImplementation(m3, imp_implementationWithBlock(^(__unsafe_unretained id s, NSString *name, __unsafe_unretained id obj, NSDictionary *info) {
       if (gDiagOn) diagNote(name, info);
       ((void (*)(id, SEL, id, id, id))o)(s, @selector(postNotificationName:object:userInfo:), name, obj, info);
     }));
@@ -1732,7 +1786,7 @@ static void hookViewMove(void) {
   Method m = class_getInstanceMethod(UIView.class, @selector(didMoveToWindow));
   if (!m) return;
   IMP orig = method_getImplementation(m);
-  method_setImplementation(m, imp_implementationWithBlock(^(UIView *self_) {
+  method_setImplementation(m, imp_implementationWithBlock(^(__unsafe_unretained UIView *self_) {
     ((void (*)(id, SEL))orig)(self_, @selector(didMoveToWindow));
     if (!gDiagOn || !self_.window) return;
     const char *nm = object_getClassName(self_);
@@ -1754,6 +1808,14 @@ static void hookViewMove(void) {
   }));
 }
 
+static void mjInstallDiagHooks(void) {
+  static BOOL done = NO;
+  if (done) return;
+  done = YES;
+  hookNotificationCenter();
+  hookViewMove();
+}
+
 __attribute__((constructor))
 static void mj_init(void) {
   diagLoad();
@@ -1771,8 +1833,7 @@ static void mj_init(void) {
   hookSetter(UITextField.class, @selector(setText:), NO);
   hookSetter(UITextField.class, @selector(setAttributedText:), YES);
   hookViewDidAppear();
-  hookNotificationCenter();
-  hookViewMove();
+  if (gDiagOn) mjInstallDiagHooks();
   mjHookSettingsModel();
   for (NSNumber *t in @[@1, @3, @6, @12, @25]) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
